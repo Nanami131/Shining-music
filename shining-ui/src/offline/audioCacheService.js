@@ -3,7 +3,7 @@ import musicApi from '@/api/music';
 import { getAndroidServer, isAndroidApp } from '@/utils/androidServer';
 
 const nativeCache = isAndroidApp ? registerPlugin('OfflineAudio') : null;
-const started = new Set();
+const started = new Map();
 
 export async function setNativeOfflineMode(offline) {
   if (nativeCache) await nativeCache.setOfflineMode({ offline });
@@ -69,27 +69,36 @@ async function completeSongInfo(details, isStillOnline) {
 
 /** Called only after a real online play starts. No web-side cache is created. */
 export async function cachePlayedSong(details, userId, isStillOnline = () => true) {
-  if (!nativeCache || !details?.id) return;
+  if (!nativeCache || !details?.id || !details?.fileUrl) return;
   const accountId = accountKey(userId);
   const songId = String(details.id);
   const key = `${accountId}:${songId}`;
-  if (started.has(key)) return;
-  started.add(key);
+  const sourceUrl = String(details.fileUrl);
+  const serverOrigin = getAndroidServer();
+  if (started.get(key) === sourceUrl) return;
+  started.set(key, sourceUrl);
+  const isCurrentRequest = () => started.get(key) === sourceUrl;
   try {
-    const cached = await nativeCache.getCachedSong({ accountId, songId });
-    if (!isStillOnline()) return;
-    if (cached.status === 'READY' || cached.status === 'QUEUED' ||
-        cached.status === 'DOWNLOADING' || cached.status === 'VERIFYING') return;
-    const bundle = await completeSongInfo(details, isStillOnline);
-    if (!isStillOnline() || !bundle) return;
+    const cached = await nativeCache.getCachedSong({
+      accountId,
+      songId,
+      sourceUrl,
+      serverOrigin,
+    });
+    if (!isCurrentRequest() || !isStillOnline()) return;
+    if (cached.status === 'READY' && cached.sourceVersionMatches === true) return;
+    if ((cached.status === 'QUEUED' || cached.status === 'DOWNLOADING' ||
+        cached.status === 'VERIFYING') && cached.sourceVersionMatches === true) return;
+    const bundle = await completeSongInfo(details, () => isCurrentRequest() && isStillOnline());
+    if (!isCurrentRequest() || !isStillOnline() || !bundle) return;
     await nativeCache.enqueueDownload({
       accountId,
       songId,
-      serverOrigin: getAndroidServer(),
+      serverOrigin,
       ...bundle,
     });
   } finally {
-    started.delete(key);
+    if (isCurrentRequest()) started.delete(key);
   }
 }
 

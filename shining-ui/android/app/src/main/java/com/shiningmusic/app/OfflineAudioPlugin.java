@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -36,9 +37,37 @@ public class OfflineAudioPlugin extends Plugin {
     private final ExecutorService downloads = Executors.newSingleThreadExecutor();
     private final ExecutorService readers = Executors.newSingleThreadExecutor();
     private final Set<String> active = Collections.synchronizedSet(new HashSet<>());
+    private final ConcurrentHashMap<String, String> activeSourceVersions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Integer> activeSourceEpochs = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, DownloadRequest> pendingDownloads = new ConcurrentHashMap<>();
     private volatile boolean offlineSelected = false;
     private volatile int sourceEpoch = 0;
     private CacheDatabase database;
+
+    private static final class DownloadRequest {
+        final String accountId;
+        final String songId;
+        final String audioUrl;
+        final String coverUrl;
+        final String origin;
+        final String sourceVersion;
+        final JSONObject metadata;
+        final JSONArray lyrics;
+        final int downloadEpoch;
+
+        DownloadRequest(String accountId, String songId, String audioUrl, String coverUrl, String origin,
+                        String sourceVersion, JSONObject metadata, JSONArray lyrics, int downloadEpoch) {
+            this.accountId = accountId;
+            this.songId = songId;
+            this.audioUrl = audioUrl;
+            this.coverUrl = coverUrl;
+            this.origin = origin;
+            this.sourceVersion = sourceVersion;
+            this.metadata = metadata;
+            this.lyrics = lyrics;
+            this.downloadEpoch = downloadEpoch;
+        }
+    }
 
     private static final class CacheDatabase extends SQLiteOpenHelper {
         CacheDatabase(android.content.Context context) {
@@ -74,6 +103,102 @@ public class OfflineAudioPlugin extends Plugin {
         return new File(new File(new File(getContext().getFilesDir(), "offline"), accountId), "tmp/" + songId);
     }
 
+    private File backupDir(String accountId, String songId) {
+        return new File(new File(new File(getContext().getFilesDir(), "offline"), accountId), "audio/" + songId + ".backup");
+    }
+
+    private static boolean deleteRecursively(File target) {
+        if (!target.exists()) return true;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children == null) return false;
+            for (File child : children) {
+                if (!deleteRecursively(child)) return false;
+            }
+        }
+        return target.delete();
+    }
+
+    private JSONObject completeManifest(File directory, String accountId, String songId) {
+        try {
+            File manifestFile = new File(directory, "manifest.json");
+            if (!manifestFile.isFile()) return null;
+            JSONObject manifest = readJson(manifestFile);
+            return accountId.equals(manifest.optString("accountId")) &&
+                songId.equals(manifest.optString("songId")) && complete(directory, manifest) ? manifest : null;
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    private static String sourceVersion(String requested, String origin) throws Exception {
+        URL url = validUrl(requested, origin);
+        int port = url.getPort() == -1 ? url.getDefaultPort() : url.getPort();
+        String identity = url.getProtocol().toLowerCase(Locale.ROOT) + "://" +
+            url.getHost().toLowerCase(Locale.ROOT) + ":" + port + url.getPath();
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        return hex(digest.digest(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private static boolean sameSource(JSONObject manifest, String requestedVersion) {
+        String storedVersion = manifest.optString("sourceVersion", "");
+        // Legacy manifests lack source identity, so refresh them once instead of trusting updatedAt.
+        return !storedVersion.isEmpty() && storedVersion.equals(requestedVersion);
+    }
+
+    private void commitBundle(String accountId, String songId, File temporaryDirectory,
+                              File targetDirectory, JSONObject manifest) throws Exception {
+        File parent = targetDirectory.getParentFile();
+        if (!parent.exists() && !parent.mkdirs()) throw new IOException("CREATE_STORE_FAILED");
+        File backup = backupDir(accountId, songId);
+        if (backup.exists()) {
+            if (completeManifest(targetDirectory, accountId, songId) == null || !deleteRecursively(backup)) {
+                throw new IOException("EXISTING_BACKUP_NEEDS_RECOVERY");
+            }
+        }
+
+        boolean movedOldBundle = false;
+        if (targetDirectory.exists()) {
+            if (!targetDirectory.renameTo(backup)) throw new IOException("BACKUP_OLD_BUNDLE_FAILED");
+            movedOldBundle = true;
+        }
+        if (!temporaryDirectory.renameTo(targetDirectory)) {
+            if (movedOldBundle && !backup.renameTo(targetDirectory)) {
+                Log.e("OfflineAudio", "Cannot restore old cache after failed commit: " + songId);
+            }
+            throw new IOException("COMMIT_BUNDLE_FAILED");
+        }
+
+        try {
+            if (!save(accountId, songId, "READY", manifest, null)) {
+                throw new IOException("SAVE_CACHE_RECORD_FAILED");
+            }
+        } catch (Exception error) {
+            if (!targetDirectory.renameTo(temporaryDirectory)) {
+                Log.w("OfflineAudio", "Cannot return new bundle to temporary storage after database failure: " + songId);
+                if (!deleteRecursively(targetDirectory)) {
+                    Log.e("OfflineAudio", "Cannot clear unindexed new bundle after database failure: " + songId);
+                }
+            }
+            if (movedOldBundle && !backup.renameTo(targetDirectory)) {
+                Log.e("OfflineAudio", "Cannot restore old cache after database failure: " + songId);
+            }
+            throw error;
+        }
+
+        if (backup.exists() && !deleteRecursively(backup)) {
+            Log.w("OfflineAudio", "Old cache cleanup deferred until recovery: " + songId);
+        }
+    }
+
+    private void commitBundleForRequest(DownloadRequest request, File temporaryDirectory,
+                                        File targetDirectory, JSONObject manifest) throws Exception {
+        synchronized (active) {
+            if (offlineSelected || sourceEpoch != request.downloadEpoch) throw new IOException("OFFLINE_MODE");
+            commitBundle(request.accountId, request.songId, temporaryDirectory, targetDirectory, manifest);
+        }
+    }
+
     private synchronized JSONObject record(String accountId, String songId) throws JSONException {
         try (Cursor cursor = database.getReadableDatabase().query("cached_song",
             new String[] {"status", "manifest", "error"}, "account_id=? AND song_id=?",
@@ -87,14 +212,15 @@ public class OfflineAudioPlugin extends Plugin {
         }
     }
 
-    private synchronized void save(String accountId, String songId, String status, JSONObject manifest, String error) {
+    private synchronized boolean save(String accountId, String songId, String status, JSONObject manifest, String error) {
         ContentValues values = new ContentValues();
         values.put("account_id", accountId);
         values.put("song_id", songId);
         values.put("status", status);
         if (manifest != null) values.put("manifest", manifest.toString());
         if (error != null) values.put("error", error);
-        database.getWritableDatabase().insertWithOnConflict("cached_song", null, values, SQLiteDatabase.CONFLICT_REPLACE);
+        return database.getWritableDatabase().insertWithOnConflict(
+            "cached_song", null, values, SQLiteDatabase.CONFLICT_REPLACE) != -1;
     }
 
     private static void writeJson(File file, JSONObject json) throws IOException {
@@ -182,6 +308,7 @@ public class OfflineAudioPlugin extends Plugin {
         if (accounts == null) return;
         for (File account : accounts) {
             if (!account.isDirectory() || !account.getName().matches("[0-9]{1,20}")) continue;
+            recoverBackups(account.getName());
             File[] songs = new File(account, "audio").listFiles();
             if (songs != null) for (File song : songs) {
                 if (!song.isDirectory() || !song.getName().matches("[0-9]{1,20}")) continue;
@@ -216,6 +343,39 @@ public class OfflineAudioPlugin extends Plugin {
                 } catch (Exception error) {
                     Log.w("OfflineAudio", "Cannot recover pending complete bundle", error);
                 }
+            }
+        }
+    }
+
+    private void recoverBackups(String accountId) {
+        File audioRoot = new File(new File(new File(getContext().getFilesDir(), "offline"), accountId), "audio");
+        File[] entries = audioRoot.listFiles();
+        if (entries == null) return;
+        for (File backup : entries) {
+            String name = backup.getName();
+            if (!name.endsWith(".backup")) continue;
+            String songId = name.substring(0, name.length() - ".backup".length());
+            if (!songId.matches("[0-9]{1,20}")) continue;
+
+            File target = songDir(accountId, songId);
+            JSONObject targetManifest = completeManifest(target, accountId, songId);
+            if (targetManifest != null) {
+                if (!deleteRecursively(backup)) {
+                    Log.w("OfflineAudio", "Cannot clean replaced cache backup: " + songId);
+                }
+                continue;
+            }
+
+            JSONObject backupManifest = completeManifest(backup, accountId, songId);
+            if (backupManifest == null) continue;
+            if (target.exists() && !deleteRecursively(target)) {
+                Log.w("OfflineAudio", "Cannot clear incomplete cache before backup recovery: " + songId);
+                continue;
+            }
+            if (backup.renameTo(target)) {
+                save(accountId, songId, "READY", backupManifest, null);
+            } else {
+                Log.w("OfflineAudio", "Cannot restore cache backup: " + songId);
             }
         }
     }
@@ -307,9 +467,12 @@ public class OfflineAudioPlugin extends Plugin {
 
     @PluginMethod public void setOfflineMode(PluginCall call) {
         boolean next = Boolean.TRUE.equals(call.getBoolean("offline"));
-        if (next != offlineSelected) {
-            offlineSelected = next;
-            sourceEpoch++;
+        synchronized (active) {
+            if (next != offlineSelected) {
+                offlineSelected = next;
+                sourceEpoch++;
+                if (next) pendingDownloads.clear();
+            }
         }
         call.resolve();
     }
@@ -332,103 +495,220 @@ public class OfflineAudioPlugin extends Plugin {
                 lyrics == null) throw new IOException("INCOMPLETE_METADATA");
             validUrl(audioUrl, origin);
             if (coverUrl != null && !coverUrl.isEmpty()) validUrl(coverUrl, origin);
+            final String requestedSourceVersion = sourceVersion(audioUrl, origin);
             String key = accountId + ":" + songId;
-            JSONObject existing = record(accountId, songId);
-            if (existing != null && "READY".equals(existing.optString("status")) &&
-                accountId.equals(existing.getJSONObject("manifest").optString("accountId")) &&
-                songId.equals(existing.getJSONObject("manifest").optString("songId")) &&
-                complete(songDir(accountId, songId), existing.getJSONObject("manifest"))) {
-                JSObject result = new JSObject(); result.put("status", "READY"); call.resolve(result); return;
-            }
-            if (!active.add(key)) {
-                JSObject result = new JSObject(); result.put("status", "DOWNLOADING"); call.resolve(result); return;
-            }
             JSONObject snapshot = new JSONObject(metadata.toString());
             JSONArray lyricSnapshot = new JSONArray(lyrics.toString());
-            save(accountId, songId, "QUEUED", null, null);
-            downloads.execute(() -> {
-                try {
-                    File dir = songDir(accountId, songId);
-                    File tmp = tempDir(accountId, songId);
-                    if (dir.isDirectory() && new File(dir, "manifest.json").isFile()) {
-                        JSONObject previous = readJson(new File(dir, "manifest.json"));
-                        if (complete(dir, previous)) {
-                            save(accountId, songId, "READY", previous, null);
-                            publish(accountId, songId, "READY", null);
-                            return;
-                        }
+            DownloadRequest request = new DownloadRequest(accountId, songId, audioUrl, coverUrl, origin,
+                requestedSourceVersion, snapshot, lyricSnapshot, downloadEpoch);
+
+            synchronized (active) {
+                if (offlineSelected || downloadEpoch != sourceEpoch) throw new IOException("OFFLINE_MODE");
+                if (active.contains(key)) {
+                    String activeVersion = activeSourceVersions.get(key);
+                    Integer activeEpoch = activeSourceEpochs.get(key);
+                    boolean activeRequestCurrent = activeEpoch != null && activeEpoch == sourceEpoch && !offlineSelected;
+                    if (requestedSourceVersion.equals(activeVersion) && activeRequestCurrent) {
+                        pendingDownloads.remove(key);
+                        JSObject result = new JSObject(); result.put("status", "DOWNLOADING"); call.resolve(result);
+                    } else {
+                        pendingDownloads.put(key, request);
+                        JSObject result = new JSObject(); result.put("status", "QUEUED"); call.resolve(result);
                     }
-                    File pendingManifest = new File(tmp, "manifest.json");
-                    if (pendingManifest.isFile()) {
-                        try {
-                            JSONObject previous = readJson(pendingManifest);
-                            if (complete(tmp, previous)) {
-                                if (dir.exists()) throw new IOException("EXISTING_BUNDLE_NEEDS_RECOVERY");
+                    return;
+                }
+
+                JSONObject existing = record(accountId, songId);
+                if (existing != null && "READY".equals(existing.optString("status"))) {
+                    JSONObject existingManifest = existing.optJSONObject("manifest");
+                    File existingDirectory = songDir(accountId, songId);
+                    if (existingManifest != null &&
+                        accountId.equals(existingManifest.optString("accountId")) &&
+                        songId.equals(existingManifest.optString("songId")) &&
+                        complete(existingDirectory, existingManifest) &&
+                        sameSource(existingManifest, requestedSourceVersion)) {
+                        JSObject result = new JSObject(); result.put("status", "READY"); call.resolve(result);
+                        return;
+                    }
+                }
+
+                active.add(key);
+                activeSourceVersions.put(key, requestedSourceVersion);
+                activeSourceEpochs.put(key, request.downloadEpoch);
+            }
+
+            try {
+                downloads.execute(() -> performDownload(request));
+            } catch (RuntimeException rejected) {
+                synchronized (active) {
+                    active.remove(key);
+                    activeSourceVersions.remove(key);
+                    activeSourceEpochs.remove(key);
+                }
+                throw rejected;
+            }
+            JSObject result = new JSObject(); result.put("status", "QUEUED"); call.resolve(result);
+        } catch (Exception error) {
+            call.reject("无法开始歌曲缓存：" + error.getMessage());
+        }
+    }
+
+    private void performDownload(DownloadRequest request) {
+        String accountId = request.accountId;
+        String songId = request.songId;
+        String audioUrl = request.audioUrl;
+        String coverUrl = request.coverUrl;
+        String origin = request.origin;
+        String requestedSourceVersion = request.sourceVersion;
+        JSONObject snapshot = request.metadata;
+        JSONArray lyricSnapshot = request.lyrics;
+        int downloadEpoch = request.downloadEpoch;
+        String key = accountId + ":" + songId;
+        boolean keepExisting = false;
+        try {
+            synchronized (active) {
+                if (offlineSelected || sourceEpoch != downloadEpoch) return;
+            }
+            File dir = songDir(accountId, songId);
+            File tmp = tempDir(accountId, songId);
+            JSONObject previous = completeManifest(dir, accountId, songId);
+            if (previous != null) {
+                if (sameSource(previous, requestedSourceVersion)) {
+                    save(accountId, songId, "READY", previous, null);
+                    publish(accountId, songId, "READY", null);
+                    return;
+                }
+                keepExisting = true;
+            }
+            File pendingManifest = new File(tmp, "manifest.json");
+            if (pendingManifest.isFile()) {
+                JSONObject pending = null;
+                boolean pendingComplete = false;
+                try {
+                    pending = readJson(pendingManifest);
+                    pendingComplete = complete(tmp, pending);
+                    if (pendingComplete &&
+                        (!accountId.equals(pending.optString("accountId")) ||
+                         !songId.equals(pending.optString("songId")))) {
+                        File orphan = new File(tmp.getParentFile(),
+                            songId + ".orphan-" + System.currentTimeMillis());
+                        if (!tmp.renameTo(orphan)) throw new IOException("PRESERVE_PENDING_BUNDLE_FAILED");
+                        pendingComplete = false;
+                    }
+                } catch (Exception malformedManifest) {
+                    Log.w("OfflineAudio", "Incomplete pending manifest; retrying download", malformedManifest);
+                }
+                if (pendingComplete) {
+                    if (sameSource(pending, requestedSourceVersion)) {
+                        if (dir.exists()) {
+                            commitBundleForRequest(request, tmp, dir, pending);
+                        } else {
+                            synchronized (active) {
+                                if (offlineSelected || sourceEpoch != downloadEpoch) throw new IOException("OFFLINE_MODE");
                                 File parent = dir.getParentFile();
                                 if (!(parent.exists() || parent.mkdirs()) || !tmp.renameTo(dir)) {
                                     throw new IOException("RECOVER_BUNDLE_FAILED");
                                 }
-                                save(accountId, songId, "READY", previous, null);
-                                publish(accountId, songId, "READY", null);
-                                return;
+                                save(accountId, songId, "READY", pending, null);
                             }
-                        } catch (IOException | JSONException malformedManifest) {
-                            Log.w("OfflineAudio", "Incomplete pending manifest; retrying download", malformedManifest);
                         }
+                        publish(accountId, songId, "READY", null);
+                        return;
                     }
-                    if (!tmp.exists() && !tmp.mkdirs()) throw new IOException("CREATE_TEMP_FAILED");
-                    save(accountId, songId, "DOWNLOADING", null, null);
-                    publish(accountId, songId, "DOWNLOADING", null);
-                    File audioFile = new File(tmp, "audio.bin");
-                    long bytes = download(audioUrl, origin, audioFile, true, downloadEpoch);
-                    String mime = detectAudio(audioFile);
-                    String extension = "audio/mpeg".equals(mime) ? "mp3" :
-                        "audio/flac".equals(mime) ? "flac" : "audio/ogg".equals(mime) ? "ogg" :
-                        "audio/wav".equals(mime) ? "wav" : "m4a";
-                    File finalAudio = new File(tmp, "audio." + extension);
-                    if (!audioFile.renameTo(finalAudio)) throw new IOException("RENAME_AUDIO_FAILED");
-                    JSONObject manifest = new JSONObject();
-                    manifest.put("accountId", accountId);
-                    manifest.put("songId", songId);
-                    manifest.put("metadata", snapshot);
-                    manifest.put("lyrics", lyricSnapshot);
-                    manifest.put("lyricsState", lyricSnapshot.length() == 0 ? "SOURCE_ABSENT" : "READY");
-                    manifest.put("sizeBytes", bytes);
-                    manifest.put("audioFileName", finalAudio.getName());
-                    manifest.put("sha256", checksum(finalAudio));
-                    manifest.put("mimeType", mime);
-                    if (coverUrl != null && !coverUrl.isEmpty()) {
-                        File temporaryCover = new File(tmp, "cover.bin");
-                        download(coverUrl, origin, temporaryCover, false, downloadEpoch);
-                        File finalCover = new File(tmp, "cover." + detectCover(temporaryCover));
-                        if (!temporaryCover.renameTo(finalCover)) throw new IOException("RENAME_COVER_FAILED");
-                        manifest.put("coverState", "READY");
-                        manifest.put("coverFileName", finalCover.getName());
-                        manifest.put("coverSha256", checksum(finalCover));
+                    if (!dir.exists()) {
+                        synchronized (active) {
+                            if (offlineSelected || sourceEpoch != downloadEpoch) throw new IOException("OFFLINE_MODE");
+                            File parent = dir.getParentFile();
+                            if (!(parent.exists() || parent.mkdirs()) || !tmp.renameTo(dir)) {
+                                throw new IOException("PRESERVE_PENDING_BUNDLE_FAILED");
+                            }
+                            save(accountId, songId, "READY", pending, null);
+                        }
+                        keepExisting = true;
                     } else {
-                        manifest.put("coverState", "SOURCE_ABSENT");
+                        File orphan = new File(tmp.getParentFile(),
+                            songId + ".orphan-" + System.currentTimeMillis());
+                        if (!tmp.renameTo(orphan)) throw new IOException("PRESERVE_PENDING_BUNDLE_FAILED");
                     }
-                    save(accountId, songId, "VERIFYING", null, null);
-                    publish(accountId, songId, "VERIFYING", null);
-                    writeJson(new File(tmp, "manifest.json"), manifest);
-                    if (!complete(tmp, manifest)) throw new IOException("INCOMPLETE_BUNDLE");
-                    File parent = dir.getParentFile();
-                    if (!parent.exists() && !parent.mkdirs()) throw new IOException("CREATE_STORE_FAILED");
-                    if (dir.exists()) throw new IOException("EXISTING_BUNDLE_NEEDS_RECOVERY");
-                    if (!tmp.renameTo(dir)) throw new IOException("COMMIT_BUNDLE_FAILED");
-                    save(accountId, songId, "READY", manifest, null);
-                    publish(accountId, songId, "READY", null);
-                } catch (Exception error) {
-                    Log.w("OfflineAudio", "Cache task failed: " + songId + " (" + error.getClass().getSimpleName() + ")");
-                    save(accountId, songId, "FAILED", null, error.getMessage());
-                    publish(accountId, songId, "FAILED", error.getMessage());
-                } finally {
-                    active.remove(key);
                 }
-            });
-            JSObject result = new JSObject(); result.put("status", "QUEUED"); call.resolve(result);
+            }
+            if (tmp.exists() && !deleteRecursively(tmp)) throw new IOException("CLEAN_TEMP_FAILED");
+            if (!tmp.mkdirs()) throw new IOException("CREATE_TEMP_FAILED");
+            if (!keepExisting) {
+                save(accountId, songId, "QUEUED", null, null);
+                save(accountId, songId, "DOWNLOADING", null, null);
+                publish(accountId, songId, "DOWNLOADING", null);
+            }
+            File audioFile = new File(tmp, "audio.bin");
+            long bytes = download(audioUrl, origin, audioFile, true, downloadEpoch);
+            String mime = detectAudio(audioFile);
+            String extension = "audio/mpeg".equals(mime) ? "mp3" :
+                "audio/flac".equals(mime) ? "flac" : "audio/ogg".equals(mime) ? "ogg" :
+                "audio/wav".equals(mime) ? "wav" : "m4a";
+            File finalAudio = new File(tmp, "audio." + extension);
+            if (!audioFile.renameTo(finalAudio)) throw new IOException("RENAME_AUDIO_FAILED");
+            JSONObject manifest = new JSONObject();
+            manifest.put("accountId", accountId);
+            manifest.put("songId", songId);
+            manifest.put("sourceVersion", requestedSourceVersion);
+            manifest.put("metadata", snapshot);
+            manifest.put("lyrics", lyricSnapshot);
+            manifest.put("lyricsState", lyricSnapshot.length() == 0 ? "SOURCE_ABSENT" : "READY");
+            manifest.put("sizeBytes", bytes);
+            manifest.put("audioFileName", finalAudio.getName());
+            manifest.put("sha256", checksum(finalAudio));
+            manifest.put("mimeType", mime);
+            if (coverUrl != null && !coverUrl.isEmpty()) {
+                File temporaryCover = new File(tmp, "cover.bin");
+                download(coverUrl, origin, temporaryCover, false, downloadEpoch);
+                File finalCover = new File(tmp, "cover." + detectCover(temporaryCover));
+                if (!temporaryCover.renameTo(finalCover)) throw new IOException("RENAME_COVER_FAILED");
+                manifest.put("coverState", "READY");
+                manifest.put("coverFileName", finalCover.getName());
+                manifest.put("coverSha256", checksum(finalCover));
+            } else {
+                manifest.put("coverState", "SOURCE_ABSENT");
+            }
+            if (!keepExisting) {
+                save(accountId, songId, "VERIFYING", null, null);
+                publish(accountId, songId, "VERIFYING", null);
+            }
+            writeJson(new File(tmp, "manifest.json"), manifest);
+            if (!complete(tmp, manifest)) throw new IOException("INCOMPLETE_BUNDLE");
+            commitBundleForRequest(request, tmp, dir, manifest);
+            publish(accountId, songId, "READY", null);
         } catch (Exception error) {
-            call.reject("无法开始歌曲缓存：" + error.getMessage());
+            Log.w("OfflineAudio", (keepExisting ? "Cache refresh failed; keeping previous cache: " :
+                "Cache task failed: ") + songId + " (" + error.getClass().getSimpleName() + ")", error);
+            if (!keepExisting) {
+                save(accountId, songId, "FAILED", null, error.getMessage());
+                publish(accountId, songId, "FAILED", error.getMessage());
+            }
+        } finally {
+            DownloadRequest pending;
+            synchronized (active) {
+                pending = pendingDownloads.remove(key);
+                if (pending == null) {
+                    active.remove(key);
+                    activeSourceVersions.remove(key);
+                    activeSourceEpochs.remove(key);
+                } else {
+                    activeSourceVersions.put(key, pending.sourceVersion);
+                    activeSourceEpochs.put(key, pending.downloadEpoch);
+                }
+            }
+            if (pending != null) {
+                try {
+                    downloads.execute(() -> performDownload(pending));
+                } catch (RuntimeException rejected) {
+                    synchronized (active) {
+                        active.remove(key);
+                        activeSourceVersions.remove(key);
+                        activeSourceEpochs.remove(key);
+                    }
+                    Log.e("OfflineAudio", "Cannot schedule pending source refresh: " + songId, rejected);
+                }
+            }
         }
     }
 
@@ -476,6 +756,8 @@ public class OfflineAudioPlugin extends Plugin {
         try {
             String accountId = id(call, "accountId");
             String songId = id(call, "songId");
+            String sourceUrl = call.getString("sourceUrl");
+            String origin = call.getString("serverOrigin");
             JSONObject row = record(accountId, songId);
             JSObject result = new JSObject();
             if (row == null) { result.put("status", "NOT_CACHED"); call.resolve(result); return; }
@@ -486,6 +768,22 @@ public class OfflineAudioPlugin extends Plugin {
                 save(accountId, songId, status, null, "DOWNLOAD_INTERRUPTED");
                 result.put("error", "DOWNLOAD_INTERRUPTED");
             }
+            String key = accountId + ":" + songId;
+            String requestedVersion = sourceUrl != null && origin != null ? sourceVersion(sourceUrl, origin) : null;
+            String activeVersion;
+            Integer activeEpoch;
+            synchronized (active) {
+                DownloadRequest pendingRequest = pendingDownloads.get(key);
+                if (pendingRequest == null) {
+                    activeVersion = activeSourceVersions.get(key);
+                    activeEpoch = activeSourceEpochs.get(key);
+                } else {
+                    activeVersion = pendingRequest.sourceVersion;
+                    activeEpoch = pendingRequest.downloadEpoch;
+                }
+            }
+            boolean activeRequestCurrent = activeVersion != null && activeEpoch != null &&
+                activeEpoch == sourceEpoch && !offlineSelected;
             if ("READY".equals(status)) {
                 JSONObject manifest = row.getJSONObject("manifest");
                 File dir = songDir(accountId, songId);
@@ -494,6 +792,13 @@ public class OfflineAudioPlugin extends Plugin {
                     save(accountId, songId, "MISSING", manifest, "CACHE_DAMAGED");
                     status = "MISSING";
                 } else {
+                    if (requestedVersion != null) {
+                        String storedVersion = manifest.optString("sourceVersion", "");
+                        String comparisonVersion = activeRequestCurrent ? activeVersion : storedVersion;
+                        boolean sourceMatches = !comparisonVersion.isEmpty() && comparisonVersion.equals(requestedVersion);
+                        result.put("sourceVersionMatches", sourceMatches);
+                    }
+                    result.put("sourceVersion", manifest.optString("sourceVersion", ""));
                     result.put("metadata", manifest.getJSONObject("metadata"));
                     result.put("lyrics", manifest.getJSONArray("lyrics"));
                     result.put("lyricsState", manifest.getString("lyricsState"));
@@ -505,6 +810,8 @@ public class OfflineAudioPlugin extends Plugin {
                         result.put("coverFileUri", Uri.fromFile(new File(dir, manifest.getString("coverFileName"))).toString());
                     }
                 }
+            } else if (requestedVersion != null && activeVersion != null) {
+                result.put("sourceVersionMatches", activeRequestCurrent && activeVersion.equals(requestedVersion));
             }
             result.put("status", status);
             if (row.has("error")) result.put("error", row.getString("error"));
