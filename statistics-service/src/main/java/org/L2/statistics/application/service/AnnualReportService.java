@@ -24,9 +24,9 @@ public class AnnualReportService {
     private final ObjectMapper objectMapper;
 
     private static final String[] MOOD_NAMES = {
-            "Calm", "Energetic", "Melancholic", "Joyful", "Tense", "Romantic"
+            "Valence", "Arousal", "Dominance", "Joy", "Anger", "Sadness", "Fear", "Disgust"
     };
-    private static final int[] MOOD_DIM_INDICES = {10, 11, 12, 13, 14, 15};
+    private static final int[] MOOD_DIM_INDICES = {10, 11, 12, 13, 14, 15, 16, 17};
 
     private static final Map<String, String> LANG_LABELS;
     static {
@@ -179,7 +179,7 @@ public class AnnualReportService {
             List<Double> vector = objectMapper.readValue(vectorJson, new TypeReference<>() {});
             dto.setPreferenceVector(vector);
 
-            if (vector.size() > 15) {
+            if (vector.size() > 17) {
                 Map<String, Double> mood = new LinkedHashMap<>();
                 for (int i = 0; i < MOOD_NAMES.length && i < MOOD_DIM_INDICES.length; i++) {
                     int idx = MOOD_DIM_INDICES[i];
@@ -202,24 +202,28 @@ public class AnnualReportService {
         boolean anime = v.get(4) > 0.5;
         boolean vocaloid = v.get(6) > 0.5;
 
-        double calm = v.get(10), energetic = v.get(11), melancholic = v.get(12);
-        double joyful = v.get(13), romantic = v.get(15);
+        double valence = v.get(10);
+        double arousal = v.get(11);
+        double calm = 1.0 - arousal;
+        double joy = v.get(13);
+        double sadness = v.get(15);
 
-        boolean female = v.get(16) > 0.5;
+        boolean female = v.get(19) > 0.5;
+        double energy = v.get(22);
 
-        double era = v.size() > 27 ? v.get(27) : 0.5;
+        double era = v.get(27);
         boolean modern = era > 0.7;
 
-        if (ja && anime && melancholic > 0.5) return "深夜番剧沉浸者";
-        if (ja && energetic > 0.6) return "二次元能量站";
-        if (ja && calm > 0.5 && romantic > 0.4) return "夜行浪漫派";
+        if (ja && anime && sadness > 0.35) return "深夜番剧沉浸者";
+        if (ja && (arousal > 0.6 || energy > 0.65)) return "二次元能量站";
         if (vocaloid) return "电子音色探索者";
-        if (zh && joyful > 0.5) return "华语快乐星球";
-        if (zh && melancholic > 0.5) return "华语深情物语";
-        if (calm > 0.6 && female) return "治愈系女声守护者";
-        if (energetic > 0.6 && modern) return "潮流节奏猎手";
-        if (melancholic > 0.5) return "雨夜独行诗人";
-        if (romantic > 0.5) return "浪漫主义收藏家";
+        if (zh && (joy > 0.4 || valence > 0.65)) return "华语快乐星球";
+        if (zh && sadness > 0.35) return "华语深情物语";
+        if (calm > 0.55 && female) return "治愈系女声守护者";
+        if (ja && calm > 0.5 && valence > 0.5) return "夜行浪漫派";
+        if ((arousal > 0.6 || energy > 0.65) && modern) return "潮流节奏猎手";
+        if (sadness > 0.35) return "雨夜独行诗人";
+        if (valence > 0.6 && calm > 0.5) return "浪漫主义收藏家";
         if (ja) return "和风音乐旅人";
         if (zh) return "华语乐坛漫步者";
         return "多元音乐探索者";

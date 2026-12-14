@@ -63,11 +63,14 @@ public class UserPlayStatisticsService {
         }
 
         if (EventType.EVENT_NAME_SONG_PLAY_END.equals(eventName)) {
+            Integer effectiveDurationSec = message.getPlayback().getActualListenedTime() != null
+                    ? message.getPlayback().getActualListenedTime()
+                    : message.getPlayback().getDurationSec();
             if (playSessionId == null || playSessionId.isBlank()) {
                 // 没有会话 ID 的历史客户端沿用既有的结束记录匹配方式。
                 userPlayRecordDomainService.updatePlayEndRecord(
                         userId, songId, null,
-                        message.getPlayback().getDurationSec(),
+                        effectiveDurationSec,
                         message.getPlayback().getTotalDurationSec(),
                         message.getPlayback().getCompleted(),
                         message.getPlayback().getSource());
@@ -77,14 +80,14 @@ public class UserPlayStatisticsService {
                         .setSongId(songId)
                         .setPlaySessionId(playSessionId)
                         .setPlayedAt(playedAt)
-                        .setDurationSec(message.getPlayback().getDurationSec())
+                        .setDurationSec(effectiveDurationSec)
                         .setTotalDuration(message.getPlayback().getTotalDurationSec())
                         .setCompleted(message.getPlayback().getCompleted())
                         .setSource(message.getPlayback().getSource());
                 userPlayRecordDomainService.upsertPlayEndRecord(record);
             }
             log.info("Updated play end record, userId={}, songId={}, sessionId={}, duration={}s",
-                    userId, songId, playSessionId, message.getPlayback().getDurationSec());
+                    userId, songId, playSessionId, effectiveDurationSec);
             return;
         }
 

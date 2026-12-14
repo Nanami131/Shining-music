@@ -316,8 +316,8 @@ export default {
       const chart = this.initChart('moodChart');
       if (!chart || !echarts || !this.report.moodDistribution) return;
       const moodLabels = {
-        Calm: '平静', Energetic: '活力', Melancholic: '忧郁',
-        Joyful: '欢快', Tense: '紧张', Romantic: '浪漫',
+        Valence: '情感正负', Arousal: '唤醒度', Dominance: '支配度',
+        Joy: '快乐', Anger: '愤怒', Sadness: '悲伤', Fear: '恐惧', Disgust: '厌恶',
       };
       const indicators = Object.keys(this.report.moodDistribution).map(k => ({
         name: moodLabels[k] || k, max: 1,
