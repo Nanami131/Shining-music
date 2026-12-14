@@ -27,6 +27,10 @@ RUN --mount=type=cache,target=/root/.m2 \
 
 FROM eclipse-temurin:21-jre-jammy
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY --from=build /workspace/gateway-service/target/gateway-service-1.0-SNAPSHOT.jar /app/gateway-service.jar

@@ -8,11 +8,14 @@ x-backend-environment: &backend-environment
   SPRING_CLOUD_SENTINEL_TRANSPORT_DASHBOARD: sentinel:8858
   MINIO_ENDPOINT: http://minio:9000
   SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
+  TZ: Asia/Shanghai
+  JAVA_TOOL_OPTIONS: "-Xms128m -Xmx384m -XX:MaxMetaspaceSize=192m -Duser.timezone=Asia/Shanghai"
 
 x-backend-service: &backend-service
   image: shining-backend:local
   pull_policy: never
   restart: "no"
+  mem_limit: 640m
   environment: *backend-environment
   depends_on:
     mysql:
@@ -32,14 +35,16 @@ services:
   mysql:
     image: mysql:8.0
     container_name: shining-mysql
+    mem_limit: 768m
     ports:
       - "3306:3306"
     environment:
       MYSQL_ROOT_PASSWORD: password
+      TZ: Asia/Shanghai
     volumes:
       - ./docker-data/mysql:/var/lib/mysql
       - ./docker-data/init-sql:/docker-entrypoint-initdb.d:ro
-    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci --default-time-zone=+08:00
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-ppassword"]
       interval: 5s
@@ -49,6 +54,7 @@ services:
   redis:
     image: redis:7
     container_name: shining-redis
+    mem_limit: 192m
     ports:
       - "6379:6379"
     volumes:
@@ -63,6 +69,7 @@ services:
   rabbitmq:
     image: rabbitmq:3-management
     container_name: shining-rabbitmq
+    mem_limit: 512m
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -78,6 +85,7 @@ services:
   minio:
     image: minio/minio
     container_name: shining-minio
+    mem_limit: 512m
     ports:
       - "9000:9000"
       - "9090:9090"
@@ -97,6 +105,7 @@ services:
     build: ./docker/elasticsearch
     image: shining-elasticsearch:8.11.1-ik
     container_name: shining-elasticsearch
+    mem_limit: 768m
     ports:
       - "9200:9200"
     environment:
@@ -114,6 +123,7 @@ services:
   sentinel:
     image: bladex/sentinel-dashboard:1.8.8
     container_name: shining-sentinel
+    mem_limit: 512m
     ports:
       - "8858:8858"
     environment:
@@ -122,18 +132,23 @@ services:
   nacos:
     image: nacos/nacos-server:v2.5.0
     container_name: shining-nacos
+    mem_limit: 768m
     ports:
       - "8848:8848"
       - "9848:9848"
     environment:
+      TZ: Asia/Shanghai
       MODE: standalone
+      JVM_XMS: "256m"
+      JVM_XMX: "512m"
+      JVM_XMN: "128m"
       SPRING_DATASOURCE_PLATFORM: mysql
       MYSQL_SERVICE_HOST: mysql
       MYSQL_SERVICE_PORT: "3306"
       MYSQL_SERVICE_DB_NAME: nacos
       MYSQL_SERVICE_USER: root
       MYSQL_SERVICE_PASSWORD: password
-      MYSQL_SERVICE_DB_PARAM: "characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useUnicode=true&useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      MYSQL_SERVICE_DB_PARAM: "characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useUnicode=true&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
       NACOS_AUTH_ENABLE: "false"
     depends_on:
       mysql:
@@ -152,7 +167,7 @@ services:
       <<: *backend-environment
       SERVER_PORT: "8081"
       SPRING_CONFIG_IMPORT: "nacos:user-service.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:common.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:secret.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining"
-      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-user?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-user?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8081'"]
       interval: 5s
@@ -167,7 +182,7 @@ services:
       <<: *backend-environment
       SERVER_PORT: "8082"
       SPRING_CONFIG_IMPORT: "nacos:music-service.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:common.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:secret.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining"
-      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-music?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-music?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8082'"]
       interval: 5s
@@ -182,7 +197,7 @@ services:
       <<: *backend-environment
       SERVER_PORT: "8083"
       SPRING_CONFIG_IMPORT: "nacos:community-service.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:common.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:secret.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining"
-      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-community?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-community?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8083'"]
       interval: 5s
@@ -197,7 +212,7 @@ services:
       <<: *backend-environment
       SERVER_PORT: "8084"
       SPRING_CONFIG_IMPORT: "nacos:statistics-service.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:common.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:secret.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining"
-      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-statistics?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-statistics?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8084'"]
       interval: 5s
@@ -212,7 +227,7 @@ services:
       <<: *backend-environment
       SERVER_PORT: "8085"
       SPRING_CONFIG_IMPORT: "nacos:recommend-service.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:common.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining,nacos:secret.yaml?serverAddr=nacos:8848&namespace=Shining&group=Shining"
-      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-music?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true"
+      SPRING_DATASOURCE_URL: "jdbc:mysql://mysql:3306/shining-music?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true"
     healthcheck:
       test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8085'"]
       interval: 5s
@@ -254,6 +269,9 @@ services:
       dockerfile: docker/frontend/Dockerfile
     container_name: shining-frontend
     restart: "no"
+    mem_limit: 128m
+    environment:
+      TZ: Asia/Shanghai
     ports:
       - "5173:8080"
     depends_on:
