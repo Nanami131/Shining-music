@@ -4,11 +4,14 @@ import org.L2.music.domain.model.Singer;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 @Mapper
 public interface SingerMapper {
     Singer selectById(Long id);
+
+    List<Singer> selectByIds(@Param("ids") Collection<Long> ids);
 
     int insert(Singer singer);
 

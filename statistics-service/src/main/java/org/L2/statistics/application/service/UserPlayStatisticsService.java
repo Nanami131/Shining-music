@@ -29,6 +29,8 @@ public class UserPlayStatisticsService {
 
     private static final int DEFAULT_TOP_LIMIT = 10;
     private static final int MAX_TOP_LIMIT = 20;
+    public static final int DEFAULT_HISTORY_PAGE_SIZE = 50;
+    public static final int MAX_HISTORY_PAGE_SIZE = 200;
 
     private final UserPlayRecordDomainService userPlayRecordDomainService;
 
@@ -213,14 +215,16 @@ public class UserPlayStatisticsService {
         if (userId == null) {
             return R.error("用户ID不能为空");
         }
-        int size = limit == 0 ? Integer.MAX_VALUE : Math.min(Math.max(limit, 1), 5000);
+        int size = limit <= 0 ? DEFAULT_HISTORY_PAGE_SIZE : Math.min(limit, MAX_HISTORY_PAGE_SIZE);
         var records = userPlayRecordDomainService.recentPlaysByUser(userId, size);
         return R.success("获取播放历史成功", records);
     }
 
     public R getRecentPlaysPage(Long userId, long offset, int size) {
         if (userId == null) return R.error("用户ID不能为空");
-        return R.success("获取播放历史成功", userPlayRecordDomainService.recentPlaysPage(userId, offset, size));
+        long safeOffset = Math.max(0L, offset);
+        int safeSize = Math.min(Math.max(size, 1), MAX_HISTORY_PAGE_SIZE);
+        return R.success("获取播放历史成功", userPlayRecordDomainService.recentPlaysPage(userId, safeOffset, safeSize));
     }
 
     public long countRecentPlays(Long userId) { return userPlayRecordDomainService.countRecentPlays(userId); }

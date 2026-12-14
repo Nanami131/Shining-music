@@ -38,6 +38,7 @@ import java.util.stream.Collectors;
 public class MusicAppService {
 
     private static final Logger log = LoggerFactory.getLogger(MusicAppService.class);
+    private static final int MAX_BATCH_SONG_IDS = 200;
 
     @Autowired
     private SongService songService;
@@ -83,6 +84,68 @@ public class MusicAppService {
         BeanUtils.copyProperties(result.getData(), songBaseDTO);
         songBaseDTO.setFavorite(resolveFavoriteFlag(userId, songId));
         return R.success("获取成功", songBaseDTO);
+    }
+
+    public R getSongsBatchBaseInfo(List<Long> songIds, Long userId) {
+        if (songIds == null || songIds.isEmpty()) {
+            return R.success("获取成功", List.of());
+        }
+        LinkedHashSet<Long> orderedIds = new LinkedHashSet<>();
+        for (Long songId : songIds) {
+            if (songId != null && songId > 0) {
+                orderedIds.add(songId);
+                if (orderedIds.size() >= MAX_BATCH_SONG_IDS) {
+                    break;
+                }
+            }
+        }
+        if (orderedIds.isEmpty()) {
+            return R.success("获取成功", List.of());
+        }
+        List<Song> songs = songService.listSongsByIds(orderedIds);
+        if (songs == null || songs.isEmpty()) {
+            return R.success("获取成功", List.of());
+        }
+        Map<Long, Song> songMap = new HashMap<>();
+        Set<Long> artistIds = new HashSet<>();
+        for (Song song : songs) {
+            if (song != null && song.getId() != null) {
+                songMap.put(song.getId(), song);
+                if (song.getArtistId() != null) {
+                    artistIds.add(song.getArtistId());
+                }
+            }
+        }
+        Map<Long, String> singerNameMap = new HashMap<>();
+        if (!artistIds.isEmpty()) {
+            List<Singer> singers = singerService.listSingersByIds(artistIds);
+            if (singers != null) {
+                for (Singer singer : singers) {
+                    if (singer != null && singer.getId() != null) {
+                        singerNameMap.put(singer.getId(), singer.getName());
+                    }
+                }
+            }
+        }
+        Set<Long> favoriteSongIds = userId == null ? Set.of() : playlistService.getFavoriteSongIds(userId);
+        if (favoriteSongIds == null) {
+            favoriteSongIds = Set.of();
+        }
+        List<SongBaseDTO> result = new ArrayList<>(songMap.size());
+        for (Long id : orderedIds) {
+            Song song = songMap.get(id);
+            if (song == null) {
+                continue;
+            }
+            SongBaseDTO dto = new SongBaseDTO();
+            BeanUtils.copyProperties(song, dto);
+            if (song.getArtistId() != null) {
+                dto.setArtistName(singerNameMap.get(song.getArtistId()));
+            }
+            dto.setFavorite(favoriteSongIds.contains(song.getId()));
+            result.add(dto);
+        }
+        return R.success("获取成功", result);
     }
 
     public R getSongDetailsInfo(Long songId, Long userId) {

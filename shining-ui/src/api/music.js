@@ -47,6 +47,12 @@ export default {
         }
         return api.get(`/music/info/song/${songId}`, { params });
     },
+    getSongsBatchBaseInfo(songIds, userId) {
+        return api.post('/music/info/songs/batch', {
+            songIds,
+            userId: userId ?? null,
+        });
+    },
     getSongDetailsInfo(songId, userId) {
         const params = {};
         if (userId !== null && userId !== undefined) {

@@ -20,6 +20,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -255,6 +256,13 @@ public class SongService {
         Song filter = new Song();
         filter.setStatus((byte) 1);
         return songMapper.query(filter);
+    }
+
+    public List<Song> listSongsByIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return songMapper.selectByIds(ids);
     }
 
     public List<Song> listSongsPage(long offset, int size) {

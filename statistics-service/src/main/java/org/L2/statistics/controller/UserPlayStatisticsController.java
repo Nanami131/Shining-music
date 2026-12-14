@@ -139,14 +139,27 @@ public class UserPlayStatisticsController {
                             @RequestParam(value = "limit", defaultValue = "30") int limit,
                             @RequestParam(value = "page", required = false) Integer page,
                             @RequestParam(value = "size", required = false) Integer size) {
-        if (page != null && size != null && page > 0 && size > 0) {
-            if (userId == null) return R.error("用户ID不能为空");
-            R result = userPlayStatisticsService.getRecentPlaysPage(userId, ((long) page - 1L) * size, size);
-            return org.L2.common.ListPagination.fromPage(result,
-                    userPlayStatisticsService.countRecentPlays(userId), page, size);
+        if (page == null && size == null) {
+            return userPlayStatisticsService.getRecentPlays(userId, limit);
         }
-        return org.L2.common.ListPagination.apply(userPlayStatisticsService.getRecentPlays(userId,
-                page != null && size != null ? 0 : limit), page, size);
+        if (userId == null) {
+            return R.error("用户ID不能为空");
+        }
+        int effectivePage = page == null ? 1 : page;
+        if (effectivePage < 1 || (size != null && size < 0)) {
+            return R.error("分页参数无效");
+        }
+        int requestedSize = (size == null || size == 0)
+                ? UserPlayStatisticsService.DEFAULT_HISTORY_PAGE_SIZE
+                : size;
+        int effectiveSize = Math.min(requestedSize, UserPlayStatisticsService.MAX_HISTORY_PAGE_SIZE);
+        R result = userPlayStatisticsService.getRecentPlaysPage(
+                userId, ((long) effectivePage - 1L) * effectiveSize, effectiveSize);
+        if (!Boolean.TRUE.equals(result.getPassed())) {
+            return result;
+        }
+        return org.L2.common.ListPagination.fromPage(
+                result, userPlayStatisticsService.countRecentPlays(userId), effectivePage, effectiveSize);
     }
 
     @GetMapping("/{userId}/plays/song-ids")

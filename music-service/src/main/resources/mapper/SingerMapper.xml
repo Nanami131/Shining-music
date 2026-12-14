@@ -18,6 +18,13 @@
         SELECT * FROM singers WHERE id = #{id}
     </select>
 
+    <select id="selectByIds" resultMap="SingerResultMap">
+        SELECT * FROM singers WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
     <insert id="insert" parameterType="org.L2.music.domain.model.Singer" useGeneratedKeys="true" keyProperty="id">
         INSERT INTO singers (name, user_id, profile, avatar_url, genre, country, status, sex, created_at, updated_at)
         VALUES (#{name}, #{userId}, #{profile}, #{avatarUrl}, #{genre}, #{country}, #{status}, #{sex}, #{createdAt}, #{updatedAt})

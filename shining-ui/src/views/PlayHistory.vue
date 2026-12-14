@@ -13,7 +13,7 @@
         @click="goToSong(rec.songId)"
       >
         <span class="history-index">{{ idx + 1 + (historyPage.size > 0 ? (historyPage.page - 1) * historyPage.size : 0) }}</span>
-        <img :src="songInfoMap[rec.songId]?.coverUrl || defaultCover" class="history-cover" alt="" />
+        <img :src="songInfoMap[rec.songId]?.coverUrl || defaultCover" class="history-cover" alt="" loading="lazy" />
         <div class="history-info">
           <h3>{{ songInfoMap[rec.songId]?.title || `歌曲 ${rec.songId}` }}</h3>
           <p>{{ resolveSingerName(rec.songId) }}</p>
@@ -25,7 +25,7 @@
         <button class="play-btn" title="播放" @click.stop="playSong(rec.songId)">&#9654;</button>
       </div>
     </div>
-    <WebListPager v-if="userId" v-bind="historyPage" @change="changeHistoryPage" />
+    <WebListPager v-if="userId" v-bind="historyPage" :allow-unlimited="false" :default-size="50" :max-size="200" @change="changeHistoryPage" />
   </div>
 </template>
 
@@ -34,7 +34,10 @@ import statisticsApi from '../api/statistics';
 import musicApi from '../api/music';
 import defaultCover from '../assets/default-cover.png';
 import WebListPager from '@/components/WebListPager.vue';
-import { initialPage, pageParams, pageItems, pageTotal } from '@/utils/listPagination';
+import { pageParams, pageItems, pageTotal } from '@/utils/listPagination';
+
+const DEFAULT_HISTORY_PAGE_SIZE = 50;
+const MAX_HISTORY_PAGE_SIZE = 200;
 
 export default {
   name: 'PlayHistory',
@@ -43,7 +46,7 @@ export default {
     return {
       userId: null,
       records: [],
-      historyPage: initialPage(),
+      historyPage: { page: 1, size: DEFAULT_HISTORY_PAGE_SIZE, total: 0 },
       historyRequest: 0,
       songInfoMap: {},
       singerMap: {},
@@ -59,7 +62,8 @@ export default {
   },
   methods: {
     changeHistoryPage(next) {
-      this.historyPage = { ...this.historyPage, ...next };
+      const safeSize = next.size > 0 ? Math.min(next.size, MAX_HISTORY_PAGE_SIZE) : DEFAULT_HISTORY_PAGE_SIZE;
+      this.historyPage = { ...this.historyPage, ...next, size: safeSize };
       this.loadHistory();
     },
     async loadHistory() {
@@ -70,12 +74,17 @@ export default {
         return;
       }
       try {
-        const res = await statisticsApi.getRecentPlays(this.userId, 50, pageParams(this.historyPage));
+        const res = await statisticsApi.getRecentPlays(this.userId, DEFAULT_HISTORY_PAGE_SIZE, pageParams(this.historyPage));
         if (request !== this.historyRequest) return;
         if (res.data?.passed) {
           this.records = pageItems(res, this.historyPage);
           this.historyPage.total = pageTotal(res);
-          await this.enrichSongInfo();
+          const payload = res.data?.data;
+          if (payload && !Array.isArray(payload)) {
+            if (Number.isInteger(payload.size) && payload.size > 0) this.historyPage.size = payload.size;
+            if (Number.isInteger(payload.page) && payload.page > 0) this.historyPage.page = payload.page;
+          }
+          await this.enrichSongInfo(request);
         }
       } catch (e) {
         console.error('Failed to load play history', e);
@@ -83,30 +92,59 @@ export default {
         if (request === this.historyRequest) this.loading = false;
       }
     },
-    async enrichSongInfo() {
-      const songIds = [...new Set(this.records.map(r => r.songId))];
-      const tasks = songIds.map(async (id) => {
+    async enrichSongInfo(request) {
+      const missingSongIds = [...new Set(this.records.map(r => r.songId))]
+        .filter(id => id != null && !this.songInfoMap[id]);
+      if (!missingSongIds.length) return;
+      try {
+        const batchRes = await musicApi.getSongsBatchBaseInfo(missingSongIds, this.userId);
+        if (request !== this.historyRequest) return;
+        if (batchRes.data?.passed && Array.isArray(batchRes.data.data)) {
+          const nextSongs = { ...this.songInfoMap };
+          const nextSingers = { ...this.singerMap };
+          for (const song of batchRes.data.data) {
+            if (!song?.id) continue;
+            nextSongs[song.id] = song;
+            if (song.artistId && song.artistName && !nextSingers[song.artistId]) {
+              nextSingers[song.artistId] = { id: song.artistId, name: song.artistName };
+            }
+          }
+          this.songInfoMap = nextSongs;
+          this.singerMap = nextSingers;
+          return;
+        }
+      } catch (e) { /* fallback to single endpoints */ }
+
+      const nextSongs = { ...this.songInfoMap };
+      const nextSingers = { ...this.singerMap };
+      const artistIds = new Set();
+      await Promise.all(missingSongIds.map(async (id) => {
         try {
           const res = await musicApi.getSongBaseInfo(id, this.userId);
           if (res.data?.passed && res.data.data) {
-            this.songInfoMap[id] = res.data.data;
-            const artistId = res.data.data.artistId;
-            if (artistId && !this.singerMap[artistId]) {
-              const singerRes = await musicApi.getSingerBaseInfo(artistId);
-              if (singerRes.data?.passed && singerRes.data.data) {
-                this.singerMap[artistId] = singerRes.data.data;
-              }
+            nextSongs[id] = res.data.data;
+            if (res.data.data.artistId && !nextSingers[res.data.data.artistId]) {
+              artistIds.add(res.data.data.artistId);
             }
           }
         } catch (e) { /* ignore individual failures */ }
-      });
-      await Promise.all(tasks);
-      this.songInfoMap = { ...this.songInfoMap };
-      this.singerMap = { ...this.singerMap };
+      }));
+      await Promise.all([...artistIds].map(async (artistId) => {
+        try {
+          const singerRes = await musicApi.getSingerBaseInfo(artistId);
+          if (singerRes.data?.passed && singerRes.data.data) {
+            nextSingers[artistId] = singerRes.data.data;
+          }
+        } catch (e) { /* ignore individual failures */ }
+      }));
+      if (request !== this.historyRequest) return;
+      this.songInfoMap = nextSongs;
+      this.singerMap = nextSingers;
     },
     resolveSingerName(songId) {
       const song = this.songInfoMap[songId];
       if (!song) return '未知歌手';
+      if (song.artistName) return song.artistName;
       const singer = this.singerMap[song.artistId];
       return singer?.name || (song.artistId ? `歌手 ${song.artistId}` : '未知歌手');
     },

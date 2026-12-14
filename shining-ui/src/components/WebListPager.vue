@@ -16,7 +16,7 @@
     <form class="web-list-pager__size" @submit.prevent="applySize">
       <label :for="sizeId">每页</label>
       <input :id="sizeId" v-model="sizeInput" type="text" inputmode="numeric" pattern="[0-9]*"
-        aria-label="每页条数，留空表示不限制" />
+        :aria-label="sizeAriaLabel" />
       <button type="submit" class="web-list-pager__apply">确定</button>
     </form>
   </nav>
@@ -29,10 +29,17 @@ const props = defineProps({
   page: { type: Number, default: 1 },
   size: { type: Number, default: 0 },
   total: { type: Number, default: 0 },
+  allowUnlimited: { type: Boolean, default: true },
+  defaultSize: { type: Number, default: 0 },
+  maxSize: { type: Number, default: 0 },
 });
 const emit = defineEmits(['change']);
 const sizeId = useId();
 const sizeInput = ref(props.size === 0 ? '' : String(props.size));
+const sizeAriaLabel = computed(() => {
+  if (props.allowUnlimited) return '每页条数，留空表示不限制';
+  return props.maxSize > 0 ? `每页条数（1-${props.maxSize}）` : '每页条数';
+});
 const pages = computed(() => props.size > 0 ? Math.max(1, Math.ceil(props.total / props.size)) : 1);
 const pageNumbers = computed(() => {
   const last = pages.value;
@@ -59,12 +66,18 @@ function emitChange(page, size) {
 }
 function applySize() {
   const input = String(sizeInput.value ?? '').trim();
-  const value = input === '' ? 0 : Number(input);
+  let value = input === '' ? 0 : Number(input);
   if (!Number.isSafeInteger(value) || value < 0) {
     sizeInput.value = props.size === 0 ? '' : String(props.size);
     return;
   }
-  if (value === 0) sizeInput.value = '';
+  if (!props.allowUnlimited && (input === '' || value === 0)) {
+    value = props.defaultSize > 0 ? props.defaultSize : (props.size > 0 ? props.size : 50);
+  }
+  if (props.maxSize > 0 && value > props.maxSize) {
+    value = props.maxSize;
+  }
+  sizeInput.value = value === 0 ? '' : String(value);
   emitChange(1, value);
 }
 </script>

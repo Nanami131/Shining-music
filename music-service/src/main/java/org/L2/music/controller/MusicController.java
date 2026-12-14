@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/music")
 public class MusicController {
@@ -105,6 +107,13 @@ public class MusicController {
     public R getSongBaseInfo(@PathVariable("songId") Long songId,
                              @RequestParam(value = "userId", required = false) Long userId) {
         return musicAppService.getSongBaseInfo(songId, userId);
+    }
+
+    @PostMapping("/info/songs/batch")
+    public R getSongsBatchBaseInfo(@RequestBody PlaylistSongListRequest request) {
+        List<Long> songIds = request != null ? request.getSongIds() : List.of();
+        Long userId = request != null && request.getUserId() != null ? request.getUserId() : UserContext.getUserId();
+        return musicAppService.getSongsBatchBaseInfo(songIds, userId);
     }
 
     /**

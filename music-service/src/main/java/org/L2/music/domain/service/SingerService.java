@@ -16,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 @Service
@@ -136,6 +137,13 @@ public class SingerService {
 
     public Singer getSingerById(Long id) {
         return singerMapper.selectById(id);
+    }
+
+    public List<Singer> listSingersByIds(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        return singerMapper.selectByIds(ids);
     }
 
     public List<Singer> listSingers() {
