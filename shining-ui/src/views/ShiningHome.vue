@@ -144,7 +144,7 @@
           <p>从全部曲库中随机抽取，发现意想不到的好歌。</p>
         </div>
         <div class="panel-head-actions">
-          <button class="ghost" @click="playAllRandom" v-if="randomSongs.length">一键播放全部</button>
+          <button class="ghost" @click="playAllRandom" v-if="randomSongs.length">一键播放</button>
           <button class="ghost" @click="saveRandomAsPlaylist" v-if="randomSongs.length" :disabled="randomSaving">
             {{ randomSaving ? '保存中...' : '保存为歌单' }}
           </button>
@@ -176,7 +176,7 @@
         </article>
       </div>
       <div v-else class="recommend-placeholder">
-        <p>{{ randomLoading ? '正在加载随机推荐...' : '暂无数据' }}</p>
+        <p>{{ randomLoading ? '正在加载随机推荐...' : (randomError || '暂无数据') }}</p>
       </div>
     </section>
 
@@ -269,6 +269,7 @@ export default {
       ],
       randomSongs: [],
       randomLoading: false,
+      randomError: '',
       randomSaving: false,
       discoverList: [],
       featuredVideos: [],
@@ -555,13 +556,21 @@ export default {
     },
     async loadRandomSongs() {
       this.randomLoading = true;
+      this.randomError = '';
       try {
         const res = await musicApi.getRandomSongs(20);
         if (res.data?.passed) {
           this.randomSongs = res.data.data || [];
+        } else {
+          this.randomSongs = [];
+          this.randomError = res.data?.message || '随机推荐加载失败，请稍后重试';
         }
-      } catch (e) { /* silent */ }
-      this.randomLoading = false;
+      } catch (e) {
+        this.randomSongs = [];
+        this.randomError = e.response?.data?.message || '随机推荐加载失败，请稍后重试';
+      } finally {
+        this.randomLoading = false;
+      }
     },
     async refreshRandom() {
       await this.loadRandomSongs();
@@ -596,22 +605,39 @@ export default {
           id: userId,
           name: '随机漫游 · ' + new Date().toLocaleDateString('zh-CN'),
           description: '由随机推荐生成的歌单',
+          type: 1,
+          visibility: 1,
         });
-        if (createRes.data?.passed) {
-          const playlistId = createRes.data.data?.id || createRes.data.data;
-          for (const song of this.randomSongs) {
-            await musicApi.managePlaylistSong({
-              playlistId,
-              songId: song.id,
-              action: 'add',
-            });
+        if (!createRes.data?.passed) {
+          alert('保存失败：' + (createRes.data?.message || '未知错误'));
+          return;
+        }
+        const playlistId = createRes.data.data?.id || createRes.data.data;
+        if (!playlistId) {
+          alert('歌单已创建，但未能获取歌单 ID，歌曲未加入');
+          return;
+        }
+        let failedCount = 0;
+        for (const song of this.randomSongs) {
+          const addRes = await musicApi.managePlaylistSong({
+            playlistId,
+            songId: song.id,
+            action: 'add',
+          });
+          if (!addRes.data?.passed) {
+            failedCount++;
           }
+        }
+        if (failedCount > 0) {
+          alert(`歌单已保存，但有 ${failedCount} 首歌曲添加失败`);
+        } else {
           alert('歌单保存成功！');
         }
       } catch (e) {
         alert('保存失败：' + (e.message || '未知错误'));
+      } finally {
+        this.randomSaving = false;
       }
-      this.randomSaving = false;
     },
     goTo(path) {
       this.$router.push(path);

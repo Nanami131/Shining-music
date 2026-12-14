@@ -558,8 +558,8 @@ export default {
       if (!this.currentPlaylistId) {
         try {
           const res = await musicApi.getCurrentPlaylist(this.userId);
-          if (res.data?.passed && res.data.data?.playlistId) {
-            this.currentPlaylistId = res.data.data.playlistId;
+          if (res.data?.passed && res.data.data?.id) {
+            this.currentPlaylistId = res.data.data.id;
           }
         } catch { /* silent */ }
       }

@@ -287,6 +287,11 @@ public class MusicController {
         return musicAppService.replaceCurrentPlaylistSongs(request);
     }
 
+    @PostMapping("/playlist/current/add-batch")
+    public R appendCurrentPlaylistSongs(@RequestBody PlaylistSongListRequest request) {
+        return musicAppService.appendCurrentPlaylistSongs(request);
+    }
+
     @PostMapping("/playlist/clear-songs")
     public R clearPlaylistSongs(@RequestParam("playlistId") Long playlistId) {
         return musicAppService.clearPlaylistSongs(playlistId);

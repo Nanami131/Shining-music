@@ -137,6 +137,11 @@ export default {
             timeout: 30000,
         });
     },
+    appendCurrentPlaylistSongs(songIds) {
+        return api.post('/music/playlist/current/add-batch', { songIds }, {
+            timeout: 30000,
+        });
+    },
     clearPlaylistSongs(playlistId) {
         return api.post('/music/playlist/clear-songs', null, {
             params: { playlistId },

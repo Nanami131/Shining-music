@@ -55,7 +55,8 @@ public class LoginInterceptor implements GlobalFilter, Ordered {
         exchange = exchange.mutate().request(cleanedRequest).build();
 
         String path = exchange.getRequest().getURI().getPath();
-        if (isPublicSongShareRequest(exchange.getRequest().getMethod(), path)) {
+        if (isPublicSongShareRequest(exchange.getRequest().getMethod(), path)
+                || isPublicRandomSongsRequest(exchange.getRequest().getMethod(), path)) {
             return chain.filter(exchange);
         }
         for (String skip : SKIP_PATHS) {
@@ -108,6 +109,12 @@ public class LoginInterceptor implements GlobalFilter, Ordered {
         }
         return hasNumericPathVariable(path, "/api/music/share/song/")
                 || hasNumericPathVariable(path, "/music/share/song/");
+    }
+
+    private boolean isPublicRandomSongsRequest(HttpMethod method, String path) {
+        return HttpMethod.GET.equals(method)
+                && ("/api/music/songs/random".equals(path)
+                || "/music/songs/random".equals(path));
     }
 
     private boolean hasNumericPathVariable(String path, String prefix) {

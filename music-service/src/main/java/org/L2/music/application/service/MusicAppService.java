@@ -191,11 +191,24 @@ public class MusicAppService {
     public R randomSongs(int limit) {
         List<Song> all = new ArrayList<>(songService.listRandomEnabledSongs());
         Collections.shuffle(all);
-        List<SongBaseDTO> result = all.stream()
+        List<Song> picked = all.stream()
                 .limit(Math.min(limit, 20))
+                .collect(Collectors.toList());
+        Map<Long, String> singerNameMap = new HashMap<>();
+        for (Song song : picked) {
+            Long artistId = song.getArtistId();
+            if (artistId != null && !singerNameMap.containsKey(artistId)) {
+                Singer singer = singerService.getSingerById(artistId);
+                singerNameMap.put(artistId, singer != null ? singer.getName() : null);
+            }
+        }
+        List<SongBaseDTO> result = picked.stream()
                 .map(song -> {
                     SongBaseDTO dto = new SongBaseDTO();
                     BeanUtils.copyProperties(song, dto);
+                    if (song.getArtistId() != null) {
+                        dto.setArtistName(singerNameMap.get(song.getArtistId()));
+                    }
                     return dto;
                 })
                 .collect(Collectors.toList());
@@ -462,6 +475,17 @@ public class MusicAppService {
             userId = request.getUserId();
         }
         return playlistService.replaceCurrentPlaylistSongs(userId, request.getSongIds());
+    }
+
+    public R appendCurrentPlaylistSongs(PlaylistSongListRequest request) {
+        if (request == null) {
+            return R.error("请求不能为空");
+        }
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            return R.error("请先登录");
+        }
+        return playlistService.appendCurrentPlaylistSongs(userId, request.getSongIds());
     }
 
     public R clearPlaylistSongs(Long playlistId) {

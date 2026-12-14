@@ -308,7 +308,7 @@ public class PlaylistService {
         } catch (Exception e) {
             return R.error("创建歌单失败" + e.getMessage());
         }
-        return R.success("创建歌单成功");
+        return R.success("创建歌单成功", playlist);
     }
 
     public R getPlaylistInfo(Long playlistId) {
@@ -472,6 +472,91 @@ public class PlaylistService {
             ));
         } catch (Exception e) {
             return R.error("替换当前播放列表失败" + e.getMessage());
+        }
+    }
+
+    public R appendCurrentPlaylistSongs(Long userId, List<Long> songIds) {
+        if (userId == null) {
+            return R.error("用户ID不能为空");
+        }
+        if (songIds == null) {
+            return R.error("歌曲列表不能为空");
+        }
+        try {
+            Playlist playlist = ensureCurrentPlaylist(userId);
+            if (playlist == null || playlist.getId() == null) {
+                return R.error("初始化当前列表失败");
+            }
+
+            LinkedHashSet<Long> orderedSongIds = new LinkedHashSet<>();
+            for (Long songId : songIds) {
+                if (songId != null && songId > 0) {
+                    orderedSongIds.add(songId);
+                }
+            }
+            if (orderedSongIds.isEmpty()) {
+                return R.success("没有可添加的歌曲", Map.of(
+                        "playlistId", playlist.getId(),
+                        "requested", 0,
+                        "added", 0,
+                        "addedIds", List.of(),
+                        "alreadyPresentIds", List.of(),
+                        "failedIds", List.of()
+                ));
+            }
+
+            List<Song> songs = songMapper.selectByIds(orderedSongIds);
+            Set<Long> existingSongIds = new HashSet<>();
+            if (songs != null) {
+                for (Song song : songs) {
+                    if (song.getId() != null) {
+                        existingSongIds.add(song.getId());
+                    }
+                }
+            }
+
+            String key = "playlist:" + playlist.getId();
+            Set<String> currentSongIds = stringRedisTemplate.opsForZSet().range(key, 0, -1);
+            if (currentSongIds == null) {
+                currentSongIds = Set.of();
+            }
+
+            double score = System.currentTimeMillis();
+            Set<String> lastSongIds = stringRedisTemplate.opsForZSet().reverseRange(key, 0, 0);
+            if (lastSongIds != null && !lastSongIds.isEmpty()) {
+                Double lastScore = stringRedisTemplate.opsForZSet().score(key, lastSongIds.iterator().next());
+                if (lastScore != null) {
+                    score = Math.max(score, lastScore + 1D);
+                }
+            }
+
+            List<Long> addedIds = new ArrayList<>();
+            List<Long> alreadyPresentIds = new ArrayList<>();
+            List<Long> failedIds = new ArrayList<>();
+            for (Long songId : orderedSongIds) {
+                if (!existingSongIds.contains(songId)) {
+                    failedIds.add(songId);
+                    continue;
+                }
+                String redisSongId = String.valueOf(songId);
+                if (currentSongIds.contains(redisSongId)) {
+                    alreadyPresentIds.add(songId);
+                    continue;
+                }
+                stringRedisTemplate.opsForZSet().add(key, redisSongId, score++);
+                addedIds.add(songId);
+            }
+
+            return R.success("批量添加歌曲完成", Map.of(
+                    "playlistId", playlist.getId(),
+                    "requested", orderedSongIds.size(),
+                    "added", addedIds.size(),
+                    "addedIds", addedIds,
+                    "alreadyPresentIds", alreadyPresentIds,
+                    "failedIds", failedIds
+            ));
+        } catch (Exception e) {
+            return R.error("批量添加到当前播放列表失败" + e.getMessage());
         }
     }
 

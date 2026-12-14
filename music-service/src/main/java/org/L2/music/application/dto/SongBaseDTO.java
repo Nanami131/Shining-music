@@ -11,6 +11,7 @@ public class SongBaseDTO {
     private Long id;
     private String title;
     private Long artistId;
+    private String artistName;
     private String coverUrl;
     private Integer duration;
     private Float volumeGain;
