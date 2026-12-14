@@ -70,8 +70,7 @@ public class RecommendationService {
             return fallbackToHotSongs(limit);
         }
         userPreferenceService.persistSnapshot(userId);
-        Set<Long> played = getPlayedSongIds(userId);
-        List<Map<String, Object>> results = contentBasedStrategy.recommend(userId, limit, played);
+        List<Map<String, Object>> results = contentBasedStrategy.recommend(userId, limit, Collections.emptySet());
         if (results.isEmpty()) {
             return fallbackToHotSongs(limit);
         }
@@ -91,8 +90,7 @@ public class RecommendationService {
         if (!itemCFStrategy.isAvailable(userId)) {
             return R.error("Item-CF 相似度矩阵尚未构建，请先调用 /recommend/itemcf/rebuild");
         }
-        Set<Long> played = getPlayedSongIds(userId);
-        List<Map<String, Object>> results = itemCFStrategy.recommend(userId, limit, played);
+        List<Map<String, Object>> results = itemCFStrategy.recommend(userId, limit, Collections.emptySet());
         if (results.isEmpty()) {
             return fallbackToHotSongs(limit);
         }
@@ -289,27 +287,5 @@ public class RecommendationService {
             log.warn("Failed to fetch hot songs fallback", e);
         }
         return R.success("暂无偏好数据，返回热门歌曲", Collections.emptyList());
-    }
-
-    @SuppressWarnings("unchecked")
-    private Set<Long> getPlayedSongIds(Long userId) {
-        Set<Long> played = new HashSet<>();
-        try {
-            if (statisticsClient == null) return played;
-            R result = statisticsClient.getPlayedSongIds(userId);
-            if (result != null && result.getPassed() != null && result.getPassed()) {
-                Object data = result.getData();
-                if (data instanceof List<?> list) {
-                    for (Object item : list) {
-                        if (item instanceof Number num) {
-                            played.add(num.longValue());
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            log.warn("Failed to fetch played song IDs for userId={}, skipping filter", userId, e);
-        }
-        return played;
     }
 }

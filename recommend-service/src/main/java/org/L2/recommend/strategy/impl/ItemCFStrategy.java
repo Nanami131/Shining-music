@@ -12,6 +12,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Item-based Collaborative Filtering (Sarwar et al., 2001).
@@ -29,6 +30,7 @@ public class ItemCFStrategy implements RecommendationStrategy {
     private static final String SIM_KEY_PREFIX = "itemcf:sim:";
     private static final String MATRIX_VERSION_KEY = "itemcf:version";
     private static final int TOP_K_SIMILAR = 30;
+    private static final long MATRIX_TTL_DAYS = 7L;
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
@@ -67,7 +69,6 @@ public class ItemCFStrategy implements RecommendationStrategy {
             Map<Long, Double> similarItems = getSimilarItems(playedSongId);
             for (Map.Entry<Long, Double> sim : similarItems.entrySet()) {
                 Long candidateId = sim.getKey();
-                if (playedSongIds.contains(candidateId)) continue;
 
                 double similarity = sim.getValue();
                 candidateScores.merge(candidateId, similarity * rating, Double::sum);
@@ -150,6 +151,7 @@ public class ItemCFStrategy implements RecommendationStrategy {
 
         List<Long> songList = new ArrayList<>(allSongIds);
         int count = 0;
+        Set<String> writtenKeys = new HashSet<>();
 
         for (int i = 0; i < songList.size(); i++) {
             Long songA = songList.get(i);
@@ -180,8 +182,10 @@ public class ItemCFStrategy implements RecommendationStrategy {
                     simMap.put(item.songId, Math.round(item.similarity * 10000.0) / 10000.0);
                 }
                 try {
+                    String key = SIM_KEY_PREFIX + songA;
                     String json = objectMapper.writeValueAsString(simMap);
-                    stringRedisTemplate.opsForValue().set(SIM_KEY_PREFIX + songA, json);
+                    stringRedisTemplate.opsForValue().set(key, json, MATRIX_TTL_DAYS, TimeUnit.DAYS);
+                    writtenKeys.add(key);
                     count++;
                 } catch (Exception e) {
                     log.error("Failed to store similarity for song {}", songA, e);
@@ -189,8 +193,17 @@ public class ItemCFStrategy implements RecommendationStrategy {
             }
         }
 
+        Set<String> existingKeys = stringRedisTemplate.keys(SIM_KEY_PREFIX + "*");
+        if (existingKeys != null && !existingKeys.isEmpty()) {
+            Set<String> staleKeys = new HashSet<>(existingKeys);
+            staleKeys.removeAll(writtenKeys);
+            if (!staleKeys.isEmpty()) {
+                stringRedisTemplate.delete(staleKeys);
+            }
+        }
+
         stringRedisTemplate.opsForValue().set(MATRIX_VERSION_KEY,
-                String.valueOf(System.currentTimeMillis()));
+                String.valueOf(System.currentTimeMillis()), MATRIX_TTL_DAYS, TimeUnit.DAYS);
 
         log.info("Item-CF similarity matrix built: {} songs with similarities", count);
         return count;

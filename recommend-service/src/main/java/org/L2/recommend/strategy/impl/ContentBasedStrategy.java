@@ -66,7 +66,6 @@ public class ContentBasedStrategy implements RecommendationStrategy {
 
         for (int idx = 0; idx < vectorSongIds.size(); idx++) {
             Long songId = vectorSongIds.get(idx);
-            if (playedSongIds.contains(songId)) continue;
 
             float[] songVector = allVectors.get(idx);
             int langDim = tagVectorService.getPrimaryLanguageDim(songVector);
